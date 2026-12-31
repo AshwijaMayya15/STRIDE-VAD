@@ -50,6 +50,10 @@ def parse_args():
     parser.add_argument('--max_grad_norm', type=float, default=1.0, help='Max gradient norm for clipping')
     parser.add_argument('--weight_decay', type=float, default=0.3, help='Weight decay (default: 0.3)')
     parser.add_argument('--attn_heads', type=int, default=16, help='Performer attention heads')
+    parser.add_argument('--tpp_levels', type=str, default='1,2,4,8', help='TPP pyramid levels, comma-separated')
+    parser.add_argument('--ckpt_root', type=str, default='./ckpt1', help='Root folder for checkpoints/results')
+    parser.add_argument('--attn_type', type=str, default='performer', choices=['performer', 'softmax', 'none'],
+                        help='Attention block type: performer (default), softmax (standard Transformer), none (FFN only)')
     
     # Testing enhancements
     parser.add_argument('--use_tta', action='store_true', default=False, help='Use Test-Time Augmentation')
