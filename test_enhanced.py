@@ -975,6 +975,8 @@ if __name__ == '__main__':
             use_convlstm=args.use_convlstm,
             use_decoupled_lstm=args.use_decoupled_lstm,
             attn_heads=args.attn_heads,
+            attn_type=args.attn_type,
+            tpp_levels=tuple(int(v) for v in args.tpp_levels.split(',')),
         )
     else:
         model = EnhancedModel(
