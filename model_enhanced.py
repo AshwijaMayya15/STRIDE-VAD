@@ -226,14 +226,15 @@ class TemporalLSTM(nn.Module):
 
 class TemporalPyramidPool(nn.Module):
     """Multi-scale temporal feature extraction"""
-    def __init__(self, in_channels):
+    def __init__(self, in_channels, levels=(1, 2, 4, 8)):
         super().__init__()
+        self.levels = tuple(levels)
         self.pools = nn.ModuleList([
-            nn.AdaptiveMaxPool3d((t, 1, 1)) for t in [1, 2, 4, 8]
+            nn.AdaptiveMaxPool3d((t, 1, 1)) for t in self.levels
         ])
         # Each pool outputs (B, C, t, 1, 1) which flattens to (B, C*t)
-        # Total: C*1 + C*2 + C*4 + C*8 = C*15
-        self.projection = nn.Linear(in_channels * 15, in_channels)
+        # Default (1,2,4,8): C*15
+        self.projection = nn.Linear(in_channels * sum(self.levels), in_channels)
         
     def forward(self, x):
         # x shape: (B, C, T, H, W)
@@ -243,27 +244,74 @@ class TemporalPyramidPool(nn.Module):
 
 
 
-class AttnBlock(nn.Module):
-    def __init__(self, dim, depth, dropout, attn_dropout, heads=16, ff_mult=2):
+class SoftmaxAttnBlock(nn.Module):
+    """Standard pre-LN Transformer block (exact softmax attention); same width/heads/FFN as the Performer block."""
+    def __init__(self, dim, heads, ff_mult, dropout, attn_dropout):
         super().__init__()
-        local_heads = min(8, heads // 2)
-        self.performer = Performer(
-            dim=dim, 
-            depth=depth, 
-            heads=heads, 
-            dim_head=dim // heads, 
-            causal=False,
-            ff_mult=ff_mult,
-            local_attn_heads=local_heads,
-            local_window_size=dim // 8,
-            ff_dropout=dropout,
-            attn_dropout=attn_dropout,
+        self.norm1 = nn.LayerNorm(dim)
+        self.attn = nn.MultiheadAttention(dim, heads, dropout=attn_dropout, batch_first=True)
+        self.norm2 = nn.LayerNorm(dim)
+        self.ff = nn.Sequential(
+            nn.Linear(dim, dim * ff_mult), nn.GELU(), nn.Dropout(dropout),
+            nn.Linear(dim * ff_mult, dim)
         )
+        self.drop = nn.Dropout(dropout)
+
+    def forward(self, x):
+        h = self.norm1(x)
+        a, _ = self.attn(h, h, h, need_weights=False)
+        x = x + self.drop(a)
+        return x + self.drop(self.ff(self.norm2(x)))
+
+
+class NoAttnBlock(nn.Module):
+    """Attention removed: pre-LN FFN with residual only (attention-type ablation)."""
+    def __init__(self, dim, ff_mult, dropout):
+        super().__init__()
+        self.norm = nn.LayerNorm(dim)
+        self.ff = nn.Sequential(
+            nn.Linear(dim, dim * ff_mult), nn.GELU(), nn.Dropout(dropout),
+            nn.Linear(dim * ff_mult, dim)
+        )
+        self.drop = nn.Dropout(dropout)
+
+    def forward(self, x):
+        return x + self.drop(self.ff(self.norm(x)))
+
+
+class AttnBlock(nn.Module):
+    def __init__(self, dim, depth, dropout, attn_dropout, heads=16, ff_mult=2, attn_type="performer"):
+        super().__init__()
+        self.attn_type = attn_type
+        if attn_type == "performer":
+            local_heads = min(8, heads // 2)
+            self.performer = Performer(
+                dim=dim, 
+                depth=depth, 
+                heads=heads, 
+                dim_head=dim // heads, 
+                causal=False,
+                ff_mult=ff_mult,
+                local_attn_heads=local_heads,
+                local_window_size=dim // 8,
+                ff_dropout=dropout,
+                attn_dropout=attn_dropout,
+            )
+        elif attn_type == "softmax":
+            self.blocks = nn.Sequential(*[
+                SoftmaxAttnBlock(dim, heads, ff_mult, dropout, attn_dropout) for _ in range(depth)
+            ])
+        elif attn_type == "none":
+            self.blocks = nn.Sequential(*[
+                NoAttnBlock(dim, ff_mult, dropout) for _ in range(depth)
+            ])
+        else:
+            raise ValueError(f"unknown attn_type: {attn_type}")
 
     def forward(self, x):
         B, T, H, W, C = x.shape
         x = x.view(B, -1, C)
-        x = self.performer(x)
+        x = self.performer(x) if self.attn_type == "performer" else self.blocks(x)
         x = x.view(B, T, H, W, C)
         return x
 
@@ -328,6 +376,8 @@ class EnhancedModel(nn.Module):
         use_convlstm=False,  # Use full ConvLSTM in conv blocks
         use_decoupled_lstm=False,  # Use hybrid DECOUPLED_LSTM in conv blocks
         attn_heads=16,
+        attn_type="performer",  # performer | softmax | none (attention-type ablation)
+        tpp_levels=(1, 2, 4, 8),  # TPP depth ablation
     ):
         super().__init__()
         self.init_dim, *_, last_dim = dims
@@ -338,6 +388,7 @@ class EnhancedModel(nn.Module):
         self.use_convlstm = use_convlstm
         self.use_decoupled_lstm = use_decoupled_lstm
         self.attn_heads = attn_heads
+        self.attn_type = attn_type
 
         # Input projection
         self.norm0 = nn.LayerNorm(input_channels)
@@ -367,7 +418,7 @@ class EnhancedModel(nn.Module):
             elif block_type == "a":
                 for _ in range(depth):
                     self.stages.append(
-                        AttnBlock(stage_dim, 1, dropout, attn_dropout, heads=attn_heads, ff_mult=ff_mult)
+                        AttnBlock(stage_dim, 1, dropout, attn_dropout, heads=attn_heads, ff_mult=ff_mult, attn_type=attn_type)
                     )
             
             # Add SE block after each stage
@@ -396,7 +447,7 @@ class EnhancedModel(nn.Module):
 
         # Multi-scale temporal pooling or regular pooling
         if use_tpp:
-            self.temporal_pool = TemporalPyramidPool(last_dim)
+            self.temporal_pool = TemporalPyramidPool(last_dim, levels=tpp_levels)
             self.spatial_pool = nn.AdaptiveMaxPool2d((1, 1))
         else:
             self.pooling = nn.AdaptiveMaxPool3d((1, 1, 1))
