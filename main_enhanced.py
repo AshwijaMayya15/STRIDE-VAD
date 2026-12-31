@@ -94,7 +94,7 @@ if __name__ == '__main__':
     device = torch.device('cuda')
 
     # Setup save path
-    savepath = './ckpt1/{}_{}_{}_seed{}'.format(args.lr, args.batch_size, args.comment, seed)
+    savepath = '{}/{}_{}_{}_seed{}'.format(args.ckpt_root, args.lr, args.batch_size, args.comment, seed)
     save_config(savepath)
 
     # Determine input channels
@@ -118,6 +118,8 @@ if __name__ == '__main__':
     print(f"Using Focal Loss: {args.use_focal}")
     print(f"Using Mixup: {args.use_mixup}")
     print(f"Using attn heads: {args.attn_heads}")
+    print(f"Using attn type: {args.attn_type}")
+    print(f"Using TPP levels: {args.tpp_levels}")
     print(f"Using SE blocks: {args.use_se}")
     print(f"Using TPP: {args.use_tpp}")
     print(f"Using LSTM: {args.use_lstm}")
@@ -151,6 +153,8 @@ if __name__ == '__main__':
             use_convlstm=args.use_convlstm, # ADD THIS LINE
             use_decoupled_lstm=args.use_decoupled_lstm,
             attn_heads=args.attn_heads,
+            attn_type=args.attn_type,
+            tpp_levels=tuple(int(v) for v in args.tpp_levels.split(',')),
         )
     elif args.model_arch == 'fast' or args.model_arch == 'tiny':
         model = EnhancedModel(
@@ -182,8 +186,7 @@ if __name__ == '__main__':
     print("\nModel Summary:")
     summary(model, (1, input_channels, 16, 10, 10), depth=3)
 
-    if not os.path.exists('./ckpt1'):
-        os.makedirs('./ckpt1')
+    os.makedirs(args.ckpt_root, exist_ok=True)
 
     # Optimizer with configurable weight decay
     optimizer = optim.AdamW(
